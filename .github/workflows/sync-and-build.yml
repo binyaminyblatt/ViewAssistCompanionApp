@@ -22,6 +22,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Sync upstream dev
+        id: sync
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -32,20 +33,43 @@ jobs:
           AFTER=$(git rev-parse HEAD)
           if [ "$BEFORE" != "$AFTER" ]; then
             git push origin personal-build
+            echo "changed=true" >> $GITHUB_OUTPUT
+          else
+            echo "changed=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Check if build needed
+        id: check
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ] || [ "${{ steps.sync.outputs.changed }}" = "true" ]; then
+            echo "run=true" >> $GITHUB_OUTPUT
+          else
+            echo "run=false" >> $GITHUB_OUTPUT
           fi
 
       - name: Setup Java 17
+        if: steps.check.outputs.run == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: 17
 
       - name: Setup Gradle
+        if: steps.check.outputs.run == 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.14.3'
 
+      - name: Restore Debug Keystore
+        if: steps.check.outputs.run == 'true'
+        run: |
+          if [ -n "${{ secrets.DEBUG_KEYSTORE_B64 }}" ]; then
+            mkdir -p ~/.android
+            echo "${{ secrets.DEBUG_KEYSTORE_B64 }}" | base64 -d > ~/.android/debug.keystore
+          fi
+
       - name: Create Google Services JSON
+        if: steps.check.outputs.run == 'true'
         run: |
           if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
             echo '${{ secrets.GOOGLE_SERVICES_JSON }}' > ./app/google-services.json
@@ -54,13 +78,22 @@ jobs:
           fi
 
       - name: Build Debug APK
+        if: steps.check.outputs.run == 'true'
         run: ./gradlew assembleDebug
 
+      - name: Compute Release Tag
+        if: steps.check.outputs.run == 'true'
+        id: tag
+        run: |
+          VER=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | cut -d'"' -f2)
+          echo "tag=v${VER}-pryon.${{ github.run_number }}" >> $GITHUB_OUTPUT
+
       - name: Publish Release APK
+        if: steps.check.outputs.run == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: pryon-latest
-          name: VACA Pryon Build (Auto-Synced)
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: VACA ${{ steps.tag.outputs.tag }}
           files: app/build/outputs/apk/debug/vaca-*-debug.apk
           prerelease: true
         env:
