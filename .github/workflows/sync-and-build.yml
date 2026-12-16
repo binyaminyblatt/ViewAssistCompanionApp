@@ -63,10 +63,13 @@ jobs:
       - name: Restore Debug Keystore
         if: steps.check.outputs.run == 'true'
         run: |
-          if [ -n "${{ secrets.DEBUG_KEYSTORE_B64 }}" ]; then
-            mkdir -p ~/.android
-            echo "${{ secrets.DEBUG_KEYSTORE_B64 }}" | base64 -d > ~/.android/debug.keystore
+          if [ -z "${{ secrets.DEBUG_KEYSTORE_B64 }}" ]; then
+            echo "ERROR: DEBUG_KEYSTORE_B64 secret is missing or empty! Refusing to sign with an ephemeral debug keystore."
+            exit 1
           fi
+          mkdir -p ~/.android
+          echo "${{ secrets.DEBUG_KEYSTORE_B64 }}" | base64 -d > ~/.android/debug.keystore
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:"
 
       - name: Create Google Services JSON
         if: steps.check.outputs.run == 'true'
