@@ -261,6 +261,13 @@ abstract class SatelliteWakeWorkHandler(
 
                     }
                 }
+                if (state != WakeWordHandlerState.STOPPING) {
+                    val error = IllegalStateException("Wake word engine flow ended unexpectedly")
+                    Timber.w(error, "Wake word engine ended without being stopped; triggering recovery")
+                    state = WakeWordHandlerState.STOPPED
+                    onDiagnostics(0f, 0f)
+                    onEngineFailure(error)
+                }
             } catch (e: CancellationException) {
                 // Expected - stop() cancelled this job deliberately.
                 throw e

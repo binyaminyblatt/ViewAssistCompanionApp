@@ -355,6 +355,11 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             start()
         } else {
             BroadcastSender.sendBroadcast(context, BroadcastSender.SATELLITE_CLIENT_UPDATED)
+            // If wake-word detection died before/during the HA disconnect, recover it on reconnect.
+            if (wakeWordHandler?.state != WakeWordHandlerState.RUNNING) {
+                Timber.w("Wake word handler not running after HA takeover (state=${wakeWordHandler?.state}); restarting")
+                scope.launch { restartWakeWordDetection() }
+            }
         }
     }
 
@@ -486,24 +491,28 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     }
 
     // Reacts to SatelliteWakeWorkHandler.onEngineFailure - the wake word engine's audio/
-    // detection loop ending on its own rather than via a deliberate stop(). Previously nothing
-    // restarted it in this case, leaving wake-word capture permanently dead until the app was
-    // restarted (see issue #65). Bounded with a short backoff so a persistently broken engine
-    // (e.g. a corrupt custom model) doesn't spin in a tight restart loop.
+    // detection loop ending on its own rather than via a deliberate stop(). Uses bounded
+    // exponential backoff so transient audio HAL or socket contention always recovers without
+    // spinning in a tight loop or permanently giving up.
     private suspend fun handleWakeWordEngineFailure(error: Throwable) {
-        if (wakeWordEngineRestartAttempts >= MAX_WAKE_WORD_ENGINE_RESTART_ATTEMPTS) {
-            Timber.e("Wake word engine failed $wakeWordEngineRestartAttempts times in a row, giving up automatic restart: ${error.message}")
-            firebase.logEvent(FirebaseManager.WAKE_WORD_ENGINE_RESTART_GIVEN_UP, mapOf("engine" to config.wakeWordEngine))
+        if (state != SatelliteState.RUNNING) {
+            Timber.d("Ignoring wake word engine failure while satellite state is $state")
             return
         }
         wakeWordEngineRestartAttempts++
-        Timber.w("Restarting wake word engine after unexpected failure (attempt $wakeWordEngineRestartAttempts/$MAX_WAKE_WORD_ENGINE_RESTART_ATTEMPTS): ${error.message}")
-        firebase.logEvent(
-            FirebaseManager.WAKE_WORD_ENGINE_RESTART,
-            mapOf("engine" to config.wakeWordEngine, "attempt" to wakeWordEngineRestartAttempts.toString())
-        )
-        delay(WAKE_WORD_ENGINE_RESTART_DELAY_MS.milliseconds)
-        restartWakeWordDetection()
+        val shift = (wakeWordEngineRestartAttempts - 1).coerceAtMost(5)
+        val delayMs = minOf(WAKE_WORD_ENGINE_RESTART_DELAY_MS shl shift, MAX_WAKE_WORD_ENGINE_RESTART_DELAY_MS)
+        Timber.w("Restarting wake word engine after unexpected failure (attempt $wakeWordEngineRestartAttempts, delay ${delayMs}ms): ${error.message}")
+        if (wakeWordEngineRestartAttempts <= 5) {
+            firebase.logEvent(
+                FirebaseManager.WAKE_WORD_ENGINE_RESTART,
+                mapOf("engine" to config.wakeWordEngine, "attempt" to wakeWordEngineRestartAttempts.toString())
+            )
+        }
+        delay(delayMs.milliseconds)
+        if (state == SatelliteState.RUNNING) {
+            restartWakeWordDetection()
+        }
     }
 
     @Volatile private var arbitratingWakeWord = false
@@ -1152,7 +1161,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
         // Bounds on automatic recovery after the wake word engine fails on its own - see
         // handleWakeWordEngineFailure().
-        private const val MAX_WAKE_WORD_ENGINE_RESTART_ATTEMPTS = 3
         private const val WAKE_WORD_ENGINE_RESTART_DELAY_MS = 2000L
+        private const val MAX_WAKE_WORD_ENGINE_RESTART_DELAY_MS = 60_000L
     }
 }
