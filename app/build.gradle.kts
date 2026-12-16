@@ -52,6 +52,15 @@ android {
     }
 
     signingConfigs {
+        getByName("debug") {
+            val ciKeystore = System.getenv("DEBUG_KEYSTORE_FILE")
+            if (!ciKeystore.isNullOrBlank() && file(ciKeystore).exists()) {
+                storeFile = file(ciKeystore)
+                storePassword = System.getenv("DEBUG_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("DEBUG_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("DEBUG_KEY_PASSWORD") ?: "android"
+            }
+        }
         create("release") {
             storeFile = file(System.getenv("KEYSTORE_FILE") ?: "release.keystore")
             storePassword = System.getenv("KEYSTORE_PASSWORD")

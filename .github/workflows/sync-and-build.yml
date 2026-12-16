@@ -67,9 +67,10 @@ jobs:
             echo "ERROR: DEBUG_KEYSTORE_B64 secret is missing or empty! Refusing to sign with an ephemeral debug keystore."
             exit 1
           fi
-          mkdir -p ~/.android
-          echo "${{ secrets.DEBUG_KEYSTORE_B64 }}" | base64 -d > ~/.android/debug.keystore
-          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:"
+          KEYSTORE_PATH="${{ runner.temp }}/debug.keystore"
+          echo "${{ secrets.DEBUG_KEYSTORE_B64 }}" | base64 -d > "$KEYSTORE_PATH"
+          echo "DEBUG_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          keytool -list -v -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:"
 
       - name: Create Google Services JSON
         if: steps.check.outputs.run == 'true'
@@ -82,7 +83,12 @@ jobs:
 
       - name: Build Debug APK
         if: steps.check.outputs.run == 'true'
-        run: ./gradlew assembleDebug
+        run: |
+          ./gradlew assembleDebug
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/vaca-*-debug.apk
+          fi
 
       - name: Compute Release Tag
         if: steps.check.outputs.run == 'true'
