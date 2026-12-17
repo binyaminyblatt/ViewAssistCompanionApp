@@ -98,7 +98,9 @@ class SatelliteCustomEventHandler(
             "alarmVolume" -> {
                 volumeManager.setVolume(AudioManager.STREAM_ALARM, event.newValue as Int)
             }
-            "wakeWord", "wakeWordSound", "wakeWordThreshold", "wakeWordEngine" -> {
+            // wakeWordThreshold is read dynamically on every frame, so changing sensitivity
+            // does not need to tear down and restart the wake word engine.
+            "wakeWord", "wakeWordSound", "wakeWordEngine" -> {
                 scope.launch {
                     satellite.restartWakeWordDetection()
                 }

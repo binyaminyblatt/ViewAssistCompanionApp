@@ -143,15 +143,12 @@ abstract class SatelliteWakeWorkHandler(
 
             try {
                 withTimeout(STOP_TIMEOUT_MS.milliseconds) {
-                    // Signal both jobs to cancel, then join() - join() suspends until each job
-                    // has actually reached a terminal state, i.e. until its finally blocks
-                    // (MicrophoneInput/detector close, WakeWordEngine.release()) have run.
-                    // isActive is NOT a substitute for this: it flips false the instant cancel()
-                    // is called (job enters the Cancelling state), long before cleanup finishes -
-                    // polling on it let a new engine start while the old one's native audio
-                    // resources were still being torn down on another thread, causing crashes.
+                    // Signal both jobs to cancel, release the engine (closing any blocking socket
+                    // such as pryond's LocalSocket so readLine() unblocks immediately), then join()
+                    // until cleanup completes.
                     wakeWordJob?.cancel()
                     handlerJob?.cancel()
+                    engine?.release()
                     wakeWordJob?.join()
                     handlerJob?.join()
                 }
