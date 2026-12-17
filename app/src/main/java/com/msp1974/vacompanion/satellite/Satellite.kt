@@ -779,13 +779,25 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     }
 
     private suspend fun handleStopWord() {
-        if (audioPipeline != null && audioPipeline?.pipelineStage == PipelineStage.STREAMING_TTS) {
+        if (audioPipeline != null && audioPipeline?.pipelineStage != PipelineStage.ENDED) {
+            Timber.i("Stop word heard, stopping active audio pipeline")
+            cancelDetectionBuffer()
             audioPipeline?.stop()
             audioPipeline = null
         }
 
         if (mediaManager.alarmPlayer.isSounding()) {
+            Timber.i("Stop word heard, stopping alarm")
             handleAlarmAction(false)
+        }
+
+        if (config.sendspinPlaying) {
+            Timber.i("Stop word heard, stopping Sendspin playback")
+            config.eventBroadcaster.notifyEvent(Event("sendspinCommand", "", "stop"))
+        }
+
+        withContext(Dispatchers.Main) {
+            mediaManager.musicPlayer.stop()
         }
     }
 
