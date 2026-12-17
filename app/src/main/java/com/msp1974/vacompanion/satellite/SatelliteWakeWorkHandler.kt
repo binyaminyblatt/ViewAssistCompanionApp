@@ -115,6 +115,7 @@ abstract class SatelliteWakeWorkHandler(
         try {
             if (config.wakeWord != "none" && !hasRecordAudioPermission()) {
                 Timber.w("Not starting wake word engine - RECORD_AUDIO permission not granted")
+                state = WakeWordHandlerState.RUNNING
             } else if (config.wakeWord != "none") {
                 state = WakeWordHandlerState.STARTING
                 engine = WakeWordEngine(context, deviceManager,
@@ -129,8 +130,9 @@ abstract class SatelliteWakeWorkHandler(
                 engine?.setActiveWakeWords(listOf(config.wakeWord))
                 engine?.setActiveStopWords(listOf("stop"))
                 runWakeWordDetection()
+            } else {
+                state = WakeWordHandlerState.RUNNING
             }
-            state = WakeWordHandlerState.RUNNING
             awaitCancellation()
         } finally {
             terminateWakeWordDetection()

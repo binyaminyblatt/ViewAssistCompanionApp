@@ -100,9 +100,14 @@ class SatelliteCustomEventHandler(
             }
             // wakeWordThreshold is read dynamically on every frame, so changing sensitivity
             // does not need to tear down and restart the wake word engine.
-            "wakeWord", "wakeWordSound", "wakeWordEngine" -> {
+            "wakeWord", "wakeWordEngine" -> {
                 scope.launch {
                     satellite.restartWakeWordDetection()
+                }
+            }
+            "wakeWordSound" -> {
+                scope.launch {
+                    satellite.warmUpAudioResources()
                 }
             }
             "recognitionError" -> {

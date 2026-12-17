@@ -154,6 +154,9 @@ class MicrophoneInput (
         // read now just yields no audio for this frame, same as any other short read.
         val audioRecord = synchronized(audioRecordLock) { this.audioRecord } ?: return ShortArray(0)
         val readCount = audioRecord.read(audioBuffer, 0, audioBuffer.size)
+        if (readCount < 0) {
+            throw IllegalStateException("AudioRecord.read failed with error code $readCount")
+        }
         if (readCount > 0) {
             val frame = audioBuffer.copyOfRange(0, readCount)
             level?.update(frame, sampleRateInHz)
