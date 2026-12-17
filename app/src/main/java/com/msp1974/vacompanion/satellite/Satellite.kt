@@ -995,7 +995,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     // ****
     // *************************************************************************
     @SuppressLint("DiscouragedApi")
-    private suspend fun warmUpAudioResources() {
+    suspend fun warmUpAudioResources() {
         withContext(Dispatchers.Main) {
             mediaManager.soundPlayer.preload("asset:///other/error.mp3".toUri())
 
