@@ -3,6 +3,7 @@ package com.msp1974.vacompanion.wakeword.pryon
 import android.content.Context
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.SystemClock
 import com.msp1974.vacompanion.audio.AudioDSP
 import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.settings.APPConfig
@@ -13,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.floatOrNull
@@ -32,6 +35,7 @@ import java.io.InputStreamReader
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 
 class PryonWakeWordEngine(
     val context: Context,
@@ -39,11 +43,18 @@ class PryonWakeWordEngine(
     activeWakeWords: List<String>,
     val availableWakeWords: List<WakeWordWithId>,
     private val audio: Flow<ShortArray>,
-    muted: Boolean = false
+    muted: Boolean = false,
+    private val connectTimeoutMs: Long = CONNECT_TIMEOUT_MS,
+    private val frameTimeoutMs: Long = AUDIO_FRAME_TIMEOUT_MS,
+    private val watchdogPollMs: Long = WATCHDOG_POLL_MS,
+    private val clock: () -> Long = SystemClock::elapsedRealtime
 ) : WakeWordEngineProvider() {
 
     companion object {
         const val SOCKET_PATH = "/dev/socket/pryond"
+        const val CONNECT_TIMEOUT_MS = 5_000L
+        const val AUDIO_FRAME_TIMEOUT_MS = 10_000L
+        const val WATCHDOG_POLL_MS = 1_000L
     }
 
     private val config: APPConfig = deviceManager.config
@@ -96,9 +107,11 @@ class PryonWakeWordEngine(
                     val modelsCsv = resolveModels(_activeWakeWords.value)
                     Timber.i("Connecting to pryond for models: $modelsCsv")
 
-                    socket = withContext(Dispatchers.IO) {
-                        LocalSocket(LocalSocket.SOCKET_STREAM).apply {
-                            connect(LocalSocketAddress(SOCKET_PATH, LocalSocketAddress.Namespace.FILESYSTEM))
+                    socket = withTimeout(connectTimeoutMs) {
+                        withContext(Dispatchers.IO) {
+                            LocalSocket(LocalSocket.SOCKET_STREAM).apply {
+                                connect(LocalSocketAddress(SOCKET_PATH, LocalSocketAddress.Namespace.FILESYSTEM))
+                            }
                         }
                     }
                     activeSocket = socket
@@ -106,7 +119,9 @@ class PryonWakeWordEngine(
                     val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
 
                     // Read hello line
-                    val hello = withContext(Dispatchers.IO) { reader.readLine() }
+                    val hello = withTimeout(connectTimeoutMs) {
+                        withContext(Dispatchers.IO) { reader.readLine() }
+                    }
                     Timber.d("pryond hello: $hello")
 
                     coroutineScope {
@@ -128,39 +143,49 @@ class PryonWakeWordEngine(
                             }
                         }
 
-                        // Send Start frame
-                        withContext(Dispatchers.IO) {
-                            writeFrame(out, 'S', modelsCsv.toByteArray(Charsets.UTF_8))
-                        }
-
-                        // Wait for started event
-                        var started = false
-                        for (line in lines) {
-                            val obj = runCatching { Json.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
-                            val ev = obj["event"]?.jsonPrimitive?.content
-                            if (ev == "started") {
-                                started = true
-                                break
-                            } else if (ev == "error") {
-                                throw IllegalStateException("pryond error: ${obj["message"]?.jsonPrimitive?.content}")
+                        // Send Start frame and wait for started event
+                        withTimeout(connectTimeoutMs) {
+                            withContext(Dispatchers.IO) {
+                                writeFrame(out, 'S', modelsCsv.toByteArray(Charsets.UTF_8))
                             }
+                            var started = false
+                            for (line in lines) {
+                                val obj = runCatching { Json.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
+                                val ev = obj["event"]?.jsonPrimitive?.content
+                                if (ev == "started") {
+                                    started = true
+                                    break
+                                } else if (ev == "error") {
+                                    throw IllegalStateException("pryond error: ${obj["message"]?.jsonPrimitive?.content}")
+                                }
+                            }
+                            if (!started) throw IllegalStateException("pryond closed before starting")
                         }
-                        if (!started) throw IllegalStateException("pryond closed before starting")
 
                         emit(AudioResult.EngineStatus("Started"))
+
+                        val lastFrameElapsedMs = AtomicLong(clock())
+                        launch {
+                            while (true) {
+                                delay(watchdogPollMs)
+                                val silentForMs = clock() - lastFrameElapsedMs.get()
+                                if (silentForMs >= frameTimeoutMs) {
+                                    throw IllegalStateException("No microphone audio frames received for ${silentForMs}ms")
+                                }
+                            }
+                        }
 
                         val byteBuf = ByteBuffer.allocate(2048).order(ByteOrder.LITTLE_ENDIAN)
                         var lastAudioPlayerState: Int? = null
 
                         audio.collect { frame ->
+                            lastFrameElapsedMs.set(clock())
                             val frameTimestamp = System.currentTimeMillis()
 
                             val playerState = if (config.sendspinPlaying) 1 else 0
                             if (playerState != lastAudioPlayerState) {
                                 lastAudioPlayerState = playerState
-                                withContext(Dispatchers.IO) {
-                                    writeFrame(out, 'P', "AudioPlayerState=$playerState".toByteArray(Charsets.UTF_8))
-                                }
+                                writeFrame(out, 'P', "AudioPlayerState=$playerState".toByteArray(Charsets.UTF_8))
                             }
 
                             if (config.diagnosticsEnabled) {
@@ -170,7 +195,7 @@ class PryonWakeWordEngine(
                                 emit(AudioResult.Audio(frame, timestamp = frameTimestamp))
                             }
 
-                            // Send audio frame to pryond
+                            // Send audio frame to pryond directly on the audio-priority inference thread
                             val needed = frame.size * 2
                             val pcmBytes = if (needed <= byteBuf.capacity()) {
                                 byteBuf.clear()
@@ -182,9 +207,7 @@ class PryonWakeWordEngine(
                                 }.array()
                             }
 
-                            withContext(Dispatchers.IO) {
-                                writeFrame(out, 'A', pcmBytes)
-                            }
+                            writeFrame(out, 'A', pcmBytes)
 
                             // Drain any detection events from pryond
                             while (true) {
@@ -229,6 +252,7 @@ class PryonWakeWordEngine(
                                 }
                             }
                         }
+                        throw IllegalStateException("Audio stream ended unexpectedly")
                     }
                 } catch (e: CancellationException) {
                     throw e
